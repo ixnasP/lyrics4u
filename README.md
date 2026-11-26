@@ -44,6 +44,18 @@ python -m http.server 8080
 
 启动后访问 `http://localhost:8080/`。
 
+后台运行（关掉终端也继续跑）用仓库里的 `serve.sh`：
+
+```bash
+./serve.sh start     # 后台启动
+./serve.sh status    # 看是否在运行、PID 和地址
+./serve.sh stop      # 停止
+./serve.sh restart   # 重启
+PORT=8081 ./serve.sh start   # 换端口
+```
+
+日志在 `/tmp/lyrics4u-8080.log`（换端口后文件名跟着端口变）。
+
 > 「粘贴网易云链接」需要 `node server.mjs`：浏览器直接请求网易云接口会被跨域拦住，封面也会弄脏 canvas，所以由这个本地服务代取歌曲信息、歌词和封面（`GET /api/netease/song`）。纯静态部署可以自己搭一层同款接口，再把 `src/config.js` 里的 `NETEASE_API` 指过去；不需要这个功能就把 `NETEASE_API` 设成空字符串。
 
 ## 目录结构
