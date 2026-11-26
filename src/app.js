@@ -2,8 +2,12 @@
  * 负责：状态、存储、响应式手机/桌面工作台调度、预览尺寸自适应、导出。
  * 绘图本身全部在 render/ 里，这个文件不画卡片。
  */
-import { FONT_CSS_URL, APP_VERSION } from './config.js';
+import { FONT_CSS_URL, APP_VERSION, NETEASE_API } from './config.js';
 import * as store from './storage.js';
+import {
+  extractSongId, isNeteaseLink, looksLikeNeteaseShare, alignLyrics, buildLyricsText,
+  fetchNeteaseSong, canonicalSongUrl, NeteaseError,
+} from './netease.js';
 import { FALLBACK_SEED, makeScheme, analyzeCover } from './color.js';
 import { hasRuby, stripRuby } from './ruby.js';
 import {
@@ -137,6 +141,7 @@ function defaultState() {
     lyrics: '',
     parseMode: 'bilingual',
     focus: [],
+    keep: [],
     seed: FALLBACK_SEED,
     variant: 'content',
     dark: Object.fromEntries(TEMPLATE_ORDER.map((t) => [t, 'auto'])),
@@ -195,7 +200,8 @@ function cacheEls() {
     'editorPanel', 'ratioSeg', 'tiles', 'tabs', 'mobileNav',
     'coverThumb', 'coverBtn', 'coverInput',
     'fTitle', 'fArtist', 'fLyrics', 'pasteLyricsBtn', 'clearLyricsBtn',
-    'modeSeg', 'modeHelp', 'focusDisclosure', 'focusBadge', 'pickList', 'pickClear',
+    'netImport', 'fNetLink', 'netImportBtn', 'netImportStatus',
+    'modeSeg', 'modeHelp', 'focusDisclosure', 'focusBadge', 'keepBadge', 'keepClear', 'pickList', 'pickClear',
     'swatches', 'variantRow', 'variantSeg', 'variantHelp', 'darkSeg', 'darkHelp',
     'ratioHelp', 'blurRow', 'blurSeg', 'cropRow', 'fCrop', 'cropAuto',
     'fontChips', 'customChip', 'fontBtn', 'fontInput', 'fontHelp',
@@ -284,6 +290,7 @@ function applySaved(saved) {
     if (typeof s.lyrics === 'string') state.lyrics = s.lyrics.slice(0, 40000);
     if (PARSE_MODES.includes(s.parseMode)) state.parseMode = s.parseMode;
     if (Array.isArray(s.focus)) state.focus = normFocus(s.focus);
+    if (Array.isArray(s.keep)) state.keep = normFocus(s.keep);
     if (isHex(s.seed)) { state.seed = s.seed.toUpperCase(); result.seed = true; }
     if (VARIANTS.includes(s.variant)) state.variant = s.variant;
     if (isPlain(s.dark)) {
@@ -690,8 +697,10 @@ function safeGroups() {
 
 function pruneFocus(count) {
   const kept = state.focus.filter((i) => i < count);
-  if (kept.length !== state.focus.length) {
+  const keep = state.keep.filter((i) => i < count);
+  if (kept.length !== state.focus.length || keep.length !== state.keep.length) {
     state.focus = kept;
+    state.keep = keep;
     scheduleSave();
   }
 }
@@ -859,8 +868,29 @@ function bindPreviewPointer() {
 
 function toggleFocus(index) {
   const set = new Set(state.focus);
-  if (set.has(index)) set.delete(index); else set.add(index);
+  if (set.has(index)) {
+    set.delete(index);
+  } else {
+    set.add(index);
+    // 正在「仅保留」时，被设为重点的句子一并保留，免得重点句在图上被藏起来
+    if (state.keep.length && !state.keep.includes(index)) state.keep = normFocus([...state.keep, index]);
+  }
   state.focus = normFocus([...set]);
+  syncPickerState();
+  touch();
+}
+
+/** 勾选 / 取消「仅保留」这一句。取消保留的句子如果是重点，一并取消重点（图上已经看不到它了）。 */
+function toggleKeep(index) {
+  if (!Number.isInteger(index) || index < 0) return;
+  const set = new Set(state.keep);
+  if (set.has(index)) {
+    set.delete(index);
+    if (set.size) state.focus = state.focus.filter((i) => i !== index);
+  } else {
+    set.add(index);
+  }
+  state.keep = normFocus([...set]);
   syncPickerState();
   touch();
 }
@@ -1143,20 +1173,33 @@ function refreshPicker(groups) {
     } else {
       const frag = document.createDocumentFragment();
       groups.forEach((g, i) => {
+        const o = stripRuby(g.o), t = stripRuby(g.t);
+        const line = o.replace(/\s*\n\s*/g, ' ');
+        const row = document.createElement('div');
+        row.className = 'pick-row';
+        row.dataset.i = String(i);
+        // 左：保留这句（勾选后图上只画勾选的句子）
+        const keepBtn = document.createElement('button');
+        keepBtn.type = 'button';
+        keepBtn.className = 'pick-keep';
+        keepBtn.dataset.i = String(i);
+        keepBtn.setAttribute('role', 'checkbox');
+        keepBtn.setAttribute('aria-label', `保留：${line}`);
+        // 右：整行点按 = 切换重点（原有行为）
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'pick';
         b.dataset.i = String(i);
-        const o = stripRuby(g.o), t = stripRuby(g.t);
         b.title = t ? `${o}\n${t}` : o;
         const text = document.createElement('span');
         text.className = 'pick-text';
-        text.textContent = o.replace(/\s*\n\s*/g, ' ');
+        text.textContent = line;
         const tag = document.createElement('span');
         tag.className = 'pick-tag';
         tag.setAttribute('aria-hidden', 'true');
         b.append(text, tag);
-        frag.appendChild(b);
+        row.append(keepBtn, b);
+        frag.appendChild(row);
       });
       els.pickList.appendChild(frag);
     }
@@ -1166,14 +1209,28 @@ function refreshPicker(groups) {
 
 function syncPickerState() {
   const set = new Set(state.focus);
+  const keep = new Set(state.keep);
+  const filtering = keep.size > 0;
   for (const b of qsa('.pick', els.pickList)) {
     const on = set.has(Number(b.dataset.i));
     b.setAttribute('aria-pressed', String(on));
     b.lastElementChild.textContent = on ? '重点' : '普通';
   }
+  for (const k of qsa('.pick-keep', els.pickList)) {
+    const i = Number(k.dataset.i);
+    const kept = keep.has(i);
+    k.setAttribute('aria-checked', String(kept));
+    // 正在筛选时，没勾的句子在列表里变淡，一眼看出图上会少哪些
+    k.parentElement.classList.toggle('is-dropped', filtering && !kept);
+  }
+  const kn = state.keep.length;
+  els.keepClear.disabled = kn === 0;
+  els.keepBadge.hidden = kn === 0;
+  els.keepBadge.textContent = kn ? `保留 ${kn} 句` : '';
+  els.keepBadge.classList.toggle('has-focus', kn > 0);
   const n = state.focus.length;
   els.pickClear.disabled = n === 0;
-  els.focusBadge.textContent = n ? `已选 ${n} 句` : '未选';
+  els.focusBadge.textContent = n ? `重点 ${n} 句` : (state.keep.length ? '无重点' : '未选');
   els.focusBadge.classList.toggle('has-focus', n > 0);
   els.focusHint.textContent = n ? `已选 ${n} 句重点` : '点击图上句子可设为重点';
   els.quickClearFocus.hidden = n === 0;
@@ -1277,6 +1334,7 @@ async function pasteLyricsFromClipboard() {
     }
     state.lyrics = text.slice(0, 40000);
     state.focus = [];
+    state.keep = [];
     setValue(els.fLyrics, state.lyrics);
     syncLyricsActions();
     touch({ fonts: true });
@@ -1285,6 +1343,134 @@ async function pasteLyricsFromClipboard() {
     els.fLyrics.focus();
     toast('浏览器未授权读取剪贴板，请直接长按歌词框粘贴。');
   }
+}
+
+/* ---------- 网易云链接导入 ---------- */
+
+let netBusy = false;
+
+function setNetStatus(text, kind = '') {
+  els.netImportStatus.textContent = text || '';
+  els.netImportStatus.classList.toggle('error', kind === 'error');
+}
+
+function setNetBusy(busy) {
+  netBusy = busy;
+  els.netImport.classList.toggle('busy', busy);
+  els.netImportBtn.disabled = busy;
+  els.netImportBtn.textContent = busy ? '识别中…' : '识别';
+}
+
+/** data URL（接口返回的封面）→ Blob，交给现有的封面处理流程取色。 */
+function dataUrlToBlob(dataUrl) {
+  const raw = String(dataUrl || '');
+  const comma = raw.indexOf(',');
+  if (comma < 0) return null;
+  const head = raw.slice(0, comma);
+  const body = raw.slice(comma + 1);
+  const m = /^data:([^;,]+)?(;base64)?$/i.exec(head);
+  if (!m || !body) return null;
+  const type = m[1] || 'image/jpeg';
+  try {
+    if (m[2]) {
+      const bin = atob(body);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type });
+    }
+    return new Blob([decodeURIComponent(body)], { type });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 粘贴网易云链接 → 取歌名、歌手、歌词（有译文就自动双语）和封面。
+ * 成功返回 true；失败时在导入区显示原因，不改动已有内容。
+ */
+async function importNeteaseSong(raw) {
+  if (netBusy) return false;
+  const input = String(raw ?? els.fNetLink.value ?? '').trim();
+  if (!input) {
+    setNetStatus('先粘贴一个网易云歌曲链接或歌曲 ID。', 'error');
+    els.fNetLink.focus();
+    return false;
+  }
+  if (!extractSongId(input) && !looksLikeNeteaseShare(input) && !isNeteaseLink(input)) {
+    setNetStatus('这看起来不是网易云歌曲链接。', 'error');
+    return false;
+  }
+  setValue(els.fNetLink, input);
+  setNetBusy(true);
+  setNetStatus('正在识别…');
+  try {
+    const data = await fetchNeteaseSong(input);
+    const groups = alignLyrics(data.lrc, data.tlyric);
+    const built = buildLyricsText(groups);
+    const title = String(data.name || '').slice(0, 120);
+    const artist = String(data.artists || '').slice(0, 120);
+
+    state.title = title;
+    state.artist = artist;
+    state.lyrics = built.text.slice(0, 40000);
+    state.parseMode = built.mode;
+    state.focus = [];
+    state.keep = [];
+    state.extras.link = String(data.url || (data.id ? canonicalSongUrl(data.id) : '')).slice(0, 500);
+    state.extras.source = '网易云音乐';
+
+    let coverOk = false;
+    if (data.cover) {
+      const blob = dataUrlToBlob(data.cover);
+      if (blob) coverOk = await loadCoverBlob(blob, { user: false, persist: true });
+    }
+
+    syncAll();
+    touch({ fonts: true });
+
+    const name = title || '未知歌曲';
+    if (!built.text) {
+      setNetStatus(`已填入《${name}》 · ${artist || '未知歌手'}（这首歌没有歌词，可能是纯音乐）`);
+      flash('已填入歌曲信息，这首歌没有歌词');
+      return true;
+    }
+    const notes = [];
+    if (!groups.some((g) => g.t)) notes.push('这首没有官方译文');
+    if (!coverOk) notes.push('封面没取到');
+    const suffix = notes.length ? `（${notes.join('，')}）` : '';
+    setNetStatus(`已填入《${name}》 · ${artist || '未知歌手'}${suffix}`);
+    flash(`已从网易云填入《${name}》`);
+    return true;
+  } catch (err) {
+    const message = err instanceof NeteaseError ? err.message : '识别失败，请稍后重试。';
+    setNetStatus(message, 'error');
+    toast(message, true);
+    return false;
+  } finally {
+    setNetBusy(false);
+  }
+}
+
+function bindNeteaseImport() {
+  if (!els.netImport) return;
+  // 部署方把 NETEASE_API 设成空字符串时，整个导入卡片不出现。
+  if (!NETEASE_API) {
+    els.netImport.hidden = true;
+    return;
+  }
+  els.netImportBtn.addEventListener('click', () => importNeteaseSong(els.fNetLink.value));
+  els.fNetLink.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    importNeteaseSong(els.fNetLink.value);
+  });
+  // 在输入框里粘完（浏览器先写入输入框再触发 paste）时自动识别
+  els.fNetLink.addEventListener('paste', () => {
+    setTimeout(() => {
+      const value = els.fNetLink.value.trim();
+      if (!netBusy && (extractSongId(value) || looksLikeNeteaseShare(value))) importNeteaseSong(value);
+    }, 0);
+  });
 }
 
 function bindEditor() {
@@ -1368,6 +1554,7 @@ function bindEditor() {
   els.clearLyricsBtn.addEventListener('click', () => {
     state.lyrics = '';
     state.focus = [];
+    state.keep = [];
     setValue(els.fLyrics, '');
     syncLyricsActions();
     touch({ fonts: true });
@@ -1385,6 +1572,7 @@ function bindEditor() {
     if (!PARSE_MODES.includes(v) || v === state.parseMode) return;
     state.parseMode = v;
     state.focus = [];
+    state.keep = [];
     setPressed(els.modeSeg, v);
     syncModeHelp();
     touch();
@@ -1397,8 +1585,15 @@ function bindEditor() {
     touch();
   };
   els.pickList.addEventListener('click', (e) => {
+    const k = e.target.closest('.pick-keep');
+    if (k) { toggleKeep(Number(k.dataset.i)); return; }
     const b = e.target.closest('.pick');
     if (b) toggleFocus(Number(b.dataset.i));
+  });
+  els.keepClear.addEventListener('click', () => {
+    state.keep = [];
+    syncPickerState();
+    touch();
   });
   els.pickClear.addEventListener('click', clearAllFocus);
   els.quickClearFocus.addEventListener('click', clearAllFocus);
@@ -1559,7 +1754,17 @@ function bindCoverIntake() {
         if (item.kind === 'file' && item.type.startsWith('image/')) { file = item.getAsFile(); break; }
       }
     }
-    if (!file) return;
+    if (!file) {
+      // 粘贴「分享单曲《…》: http://163cn.tv/…」这类分享文案时直接识别；
+      // 没有配置识别接口时正常粘贴，不拦。
+      const text = (data.getData('text/plain') || '').trim();
+      if (NETEASE_API && text && looksLikeNeteaseShare(text)) {
+        e.preventDefault();
+        importNeteaseSong(text);
+        return;
+      }
+      return;
+    }
     const t = e.target;
     const inField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     if (inField && data.getData('text/plain')) return;
@@ -1915,6 +2120,7 @@ async function boot() {
 
   bindEditor();
   bindCoverIntake();
+  bindNeteaseImport();
   bindExport();
   bindGlobal();
 
@@ -1975,6 +2181,7 @@ if (new URLSearchParams(location.search).has('test')) {
     selectMobileTab,
     setMobileDrawer,
     loadCoverBlob: (blob) => loadCoverBlob(blob, { user: true, persist: false }),
+    importNetease: (text) => importNeteaseSong(text),
     rerender: () => renderPreview(),
   };
 }

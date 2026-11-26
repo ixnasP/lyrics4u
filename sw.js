@@ -11,8 +11,8 @@
  */
 'use strict';
 
-const CACHE = 'lyric-card-v10';
-const FONT_CACHE = 'lyric-card-fonts-v10';
+const CACHE = 'lyric-card-v12';
+const FONT_CACHE = 'lyric-card-fonts-v12';
 const KEEP = [CACHE, FONT_CACHE];
 
 // 相对 sw.js 所在目录，页面放在任何子路径都成立
@@ -22,6 +22,7 @@ const PRECACHE = [
   'styles/app.css',
   'src/app.js',
   'src/config.js',
+  'src/netease.js',
   'src/storage.js',
   'src/color.js',
   'src/lyrics.js',
@@ -88,6 +89,9 @@ self.addEventListener('fetch', (event) => {
     if (isFontRequest(req, url)) event.respondWith(cacheFirst(req, FONT_CACHE));
     return;
   }
+
+  // 网易云识别接口不缓存：每次都要拿到最新的歌曲和歌词
+  if (url.pathname.startsWith(`${new URL('./', self.location.href).pathname}api/`)) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(navigate(event, req, url));

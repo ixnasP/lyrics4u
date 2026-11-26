@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lyrics 4U</title>
-<meta name="description" content="填入封面和歌词，生成一张分享用的歌词图片。所有处理都在本机完成。">
+<meta name="description" content="粘贴网易云链接或填入封面和歌词，生成一张分享用的歌词图片。图片、歌词和字体的处理都在本机完成。">
 <meta name="theme-color" content="#F7F9FF">
 <meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-title" content="Lyrics 4U">
@@ -125,6 +125,25 @@
 
     <!-- 内容 -->
     <section class="card tabpanel" role="tabpanel" id="panel-content" aria-labelledby="tab-content">
+      <div class="net-import" id="netImport">
+        <div class="net-import-head">
+          <span class="net-import-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="currentColor"/><circle cx="16.5" cy="16" r="2.5" fill="currentColor"/></svg>
+          </span>
+          <span class="net-import-text">
+            <strong>粘贴网易云链接</strong>
+            <span class="helper">自动填歌名、歌手、封面和歌词（有官方译文时一并填入）</span>
+          </span>
+        </div>
+        <div class="net-import-row">
+          <label class="field field-bare" for="fNetLink">
+            <input id="fNetLink" aria-label="网易云歌曲链接" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="500" placeholder="https://music.163.com/song?id=…">
+          </label>
+          <button type="button" class="btn-tonal net-import-btn" id="netImportBtn">识别</button>
+        </div>
+        <span class="helper net-import-status" id="netImportStatus" role="status" aria-live="polite"></span>
+      </div>
+
       <details class="guide-disclosure" id="guideDisclosure">
         <summary class="guide-summary">
           <span class="guide-summary-left">
@@ -134,6 +153,7 @@
           <svg class="focus-chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </summary>
         <ul class="guide-list">
+          <li><strong>最省事</strong>：把网易云歌曲的分享链接（或分享文案）粘贴到上面的输入框，歌名、歌手、封面和歌词会自动填好；在页面任意位置直接 <code>Ctrl+V</code> 分享文案也可以。</li>
           <li><strong>网易云音乐</strong>：播放页长按封面即可保存高清原图；点击进入歌词后再长按任意一句，可多选复制（勾选译文会一并复制，粘贴进来自动双语排版）。</li>
           <li><strong>QQ 音乐</strong>：播放页右上角「…」可保存封面；进入歌词页长按即可多选复制。</li>
           <li><strong>电脑端 / 通用</strong>：截好封面回到页面直接 <code>Ctrl+V</code> 粘贴替换；歌词栏点「粘贴替换」一键填入，带时间轴的 LRC 歌词会自动清洗。</li>
@@ -183,17 +203,19 @@
       <details class="focus-disclosure" id="focusDisclosure">
         <summary class="focus-summary">
           <span class="focus-summary-left">
-            <span class="focus-title">重点句（可选）</span>
+            <span class="focus-title">选句与重点（可选）</span>
             <span class="focus-badge" id="focusBadge">未选</span>
+            <span class="focus-badge" id="keepBadge" hidden></span>
           </span>
           <svg class="focus-chev" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </summary>
         <div class="focus-body">
-          <div class="section-head">
-            <p class="helper">不选时每句同等显示，也可直接点预览图。</p>
-            <button type="button" class="btn-text btn-compact" id="pickClear" disabled>清除</button>
+          <p class="helper">左边打勾：图上只保留勾选的句子（都不勾就全部显示）。右边「普通 / 重点」：点一下设为重点，也可以直接点预览图。</p>
+          <div class="section-head pick-actions">
+            <button type="button" class="btn-text btn-compact" id="keepClear" disabled>全部显示</button>
+            <button type="button" class="btn-text btn-compact" id="pickClear" disabled>清除重点</button>
           </div>
-          <div class="picklist" id="pickList" role="group" aria-label="选择重点句"></div>
+          <div class="picklist" id="pickList" role="group" aria-label="选择保留的句子和重点句"></div>
         </div>
       </details>
     </section>

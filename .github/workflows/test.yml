@@ -15,5 +15,9 @@ jobs:
           node-version: 22
       - name: Run logic tests
         run: node tests/logic.test.mjs
+      - name: Run NetEase import tests
+        run: node tests/netease.test.mjs
+      - name: Run keep-lines render tests
+        run: node tests/keep.test.mjs
       - name: Run blur tests
         run: node tests/blur.test.mjs

@@ -64,6 +64,11 @@ export function groupsOf(state) {
   return parseLyrics(state.lyrics || '', state.parseMode || 'bilingual');
 }
 
+/** 合法的「仅保留」下标集合；越界或非整数的下标忽略。 */
+export function keptSet(keep, count) {
+  return new Set((Array.isArray(keep) ? keep : []).filter((i) => Number.isInteger(i) && i >= 0 && i < count));
+}
+
 /** The ratio a template will actually use (photo templates have no long-image mode). */
 export function ratioFor(template, ratio) {
   const info = TEMPLATE_INFO[template] || TEMPLATE_INFO.compact;
@@ -77,7 +82,7 @@ function normalize(state) {
   for (const t of ['immersive', 'depth']) if (BLUR_LEVELS.includes(state.blur?.[t])) blur[t] = state.blur[t];
   const depthX = typeof state.depthX === 'number' && Number.isFinite(state.depthX) ? Math.min(1, Math.max(0, state.depthX)) : null;
   return {
-    template: 'compact', title: '', artist: '', lyrics: '', parseMode: 'bilingual', focus: [], seed: FALLBACK_SEED,
+    template: 'compact', title: '', artist: '', lyrics: '', parseMode: 'bilingual', focus: [], keep: [], seed: FALLBACK_SEED,
     variant: 'content', font: 'sans', scale: 1, align: 'left', showTrans: true, showRuby: true, ratio: 'auto',
     ...state,
     dark, blur, depthX,
@@ -129,9 +134,12 @@ export function renderCard(canvas, state, assets, opts = {}) {
   const info = TEMPLATE_INFO[name];
   // os / ts: the original and translation as furigana segments (ruby folded into plain text when hidden).
   const showRuby = st.showRuby !== false;
-  const groups = groupsOf(st).map((g, idx) => ({ ...g, idx, os: rubySegments(g.o, showRuby), ts: rubySegments(g.t, showRuby) }));
+  const all = groupsOf(st).map((g, idx) => ({ ...g, idx, os: rubySegments(g.o, showRuby), ts: rubySegments(g.t, showRuby) }));
   const hasRubySeg = (segs) => segs.some((s) => s.r !== undefined);
-  const focus = new Set((st.focus || []).filter((i) => Number.isInteger(i) && i >= 0 && i < groups.length));
+  const focus = new Set((st.focus || []).filter((i) => Number.isInteger(i) && i >= 0 && i < all.length));
+  // 「仅保留」：勾了哪些句子就只画哪些（下标 idx 不变，重点句和点按命中照常对得上）；一句没勾就全部显示。
+  const keep = keptSet(st.keep, all.length);
+  const groups = keep.size ? all.filter((g) => keep.has(g.idx)) : all;
   const ratio = ratioFor(name, st.ratio);
   const H = RATIO_HEIGHT[ratio] || null;
   const analysis = assets.analysis || fallbackAnalysis();
